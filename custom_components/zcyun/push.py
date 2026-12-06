@@ -37,6 +37,7 @@ class ZcyunPushClient:
         self._task = None
         self._session = None
         self._ws = None
+        self.connected = False
 
     async def async_start(self):
         self._task = asyncio.create_task(self._run())
@@ -101,6 +102,7 @@ class ZcyunPushClient:
             except asyncio.CancelledError:
                 raise
             except Exception as err:
+                self.connected = False
                 self._on_connection(False)
                 _LOG.warning("zcyun 推送连接断开，%s 秒后重连: %s", delay, err)
                 await asyncio.sleep(delay)
@@ -119,6 +121,7 @@ class ZcyunPushClient:
                 "User-Agent": "Mozilla/5.0",
             },
         )
+        self.connected = True
         self._on_connection(True)
         await self._send(
             "CONNECT",

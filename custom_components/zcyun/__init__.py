@@ -53,12 +53,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         current["as"] = current_as
         coordinator.async_set_updated_data(current)
 
+    # 推送连接状态：启动时刚拉过全量，先按可用处理；断线后降级，补拉成功后恢复
+    coordinator.push_connected = True
+
+    async def _refresh_after_reconnect():
+        """重连后补拉全量，成功后才把实体恢复为可用。"""
+        try:
+            await coordinator.async_refresh()
+            # 补拉期间可能又断线，只有在连接仍在线时才恢复
+            if push_client.connected:
+                coordinator.push_connected = True
+                coordinator.async_update_listeners()
+        except Exception as err:
+            _LOGGER.warning("zcyun 重连后补拉全量失败，实体保持不可用: %s", err)
+
     def connection_changed(connected):
         if connected:
             # 重连后拉一次全量状态，补齐断线期间错过的推送
-            hass.async_create_task(coordinator.async_refresh())
+            hass.async_create_task(_refresh_after_reconnect())
         else:
-            _LOGGER.warning("zcyun 实时推送连接断开，等待自动重连")
+            coordinator.push_connected = False
+            coordinator.async_update_listeners()
+            _LOGGER.warning("zcyun 实时推送连接断开，实体标记为不可用，等待自动重连")
 
     push_client = ZcyunPushClient(
         entry.data["account"],
@@ -112,7 +128,11 @@ class ZcyunEntity(CoordinatorEntity):
 
     @property
     def available(self):
-        return self.coordinator.last_update_success and self.coordinator.data is not None
+        return (
+            getattr(self.coordinator, "push_connected", True)
+            and self.coordinator.last_update_success
+            and self.coordinator.data is not None
+        )
 
     def _as(self, aid, default=None):
         data = self.coordinator.data or {}
