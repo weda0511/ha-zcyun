@@ -1,7 +1,5 @@
 """智城云（新云合）集成入口"""
 import logging
-from datetime import timedelta
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import (
@@ -12,9 +10,9 @@ from homeassistant.helpers.update_coordinator import (
 
 from .api import ZcyunClient, ZcyunAuthError
 from .const import DOMAIN
+from .push import ZcyunPushClient
 
 _LOGGER = logging.getLogger(__name__)
-SCAN_INTERVAL = timedelta(seconds=60)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -43,16 +41,41 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER,
         name=f"{DOMAIN}_{entry.data['did']}",
         update_method=async_update,
-        update_interval=SCAN_INTERVAL,
+        update_interval=None,  # 仅启动时读取一次，后续全部使用实时推送
     )
     await coordinator.async_config_entry_first_refresh()
 
+    def merge_status(attrs):
+        """合并增量推送，避免覆盖未随推送上线的属性。"""
+        current = dict(coordinator.data or {})
+        current_as = dict(current.get("as") or {})
+        current_as.update(attrs)
+        current["as"] = current_as
+        coordinator.async_set_updated_data(current)
+
+    def connection_changed(connected):
+        if connected:
+            # 重连后拉一次全量状态，补齐断线期间错过的推送
+            hass.async_create_task(coordinator.async_refresh())
+        else:
+            _LOGGER.warning("zcyun 实时推送连接断开，等待自动重连")
+
+    push_client = ZcyunPushClient(
+        entry.data["account"],
+        entry.data["password"],
+        entry.data.get("platformId", 2),
+        entry.data["did"],
+        merge_status,
+        connection_changed,
+    )
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
         "client": client,
         "coordinator": coordinator,
+        "push_client": push_client,
         "did": entry.data["did"],
         "name": entry.data.get("name") or entry.title,
     }
+    await push_client.async_start()
 
     await hass.config_entries.async_forward_entry_setups(
         entry, ["climate", "water_heater", "sensor", "binary_sensor"]
@@ -65,6 +88,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         entry, ["climate", "water_heater", "sensor", "binary_sensor"]
     )
     if unload_ok:
+        await hass.data[DOMAIN][entry.entry_id]["push_client"].async_stop()
         hass.data[DOMAIN].pop(entry.entry_id, None)
     return unload_ok
 
