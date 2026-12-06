@@ -74,16 +74,23 @@ class ZcyunClient:
         )
         try:
             with urllib.request.urlopen(req, timeout=20) as r:
-                return json.loads(r.read().decode())
+                raw = r.read().decode()
+                try:
+                    return json.loads(raw)
+                except ValueError:
+                    # 会话被踢/网关异常时可能返回空体或非 JSON，包装成统一错误码
+                    _LOGGER.warning("zcyun %s %s non-json response: %.100r", method, uri, raw)
+                    return {"code": -1, "msg": "non-json response"}
         except urllib.error.HTTPError as e:
             try:
                 return json.loads(e.read().decode())
             except Exception:
-                raise
+                return {"code": -1, "msg": f"http {e.code}"}
 
     def call(self, method, uri, body_str=""):
         resp = self._request(method, uri, body_str)
-        if resp.get("code") in (20015, 20017):  # 会话过期 -> 重鉴权一次
+        # 20015/20017=会话过期；-1=非 JSON 响应（多为会话被同账号 App 互踢导致）
+        if resp.get("code") in (20015, 20017, -1):
             self.auth(force=True)
             resp = self._request(method, uri, body_str)
         if resp.get("code") != 0:
