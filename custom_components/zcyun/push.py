@@ -232,5 +232,8 @@ class ZcyunPushClient:
             return
         attrs = message.get("as")
         if isinstance(attrs, dict) and attrs:
-            _LOG.debug("zcyun 收到状态推送: %s", attrs)
+            # info 级别打印实际推送的 aid，便于现场核对哪些信号实时翻转。
+            # 心跳帧走 /app/heartBeat 不会进这里，只有设备状态推送才打印，不会刷屏。
+            kv = " ".join(f"{k}={v}" for k, v in attrs.items())
+            _LOG.info("zcyun 推送帧 did=%s: %s", self._did, kv)
             self._on_status({str(key): value for key, value in attrs.items()})
